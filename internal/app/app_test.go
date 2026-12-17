@@ -1,0 +1,94 @@
+package app
+
+import (
+	"bytes"
+	"flag"
+	"strings"
+	"testing"
+)
+
+func TestSafe(t *testing.T) {
+	if got := safe("plain_name"); got != "plain_name" {
+		t.Errorf("safe(plain) = %q", got)
+	}
+	got := safe("a\x1b[31mb\x07\nc\x7f")
+	if got != "a?[31mb??c?" {
+		t.Errorf("safe(control) = %q", got)
+	}
+	if strings.ContainsRune(safe("x\x1b[2Jy"), '\x1b') {
+		t.Errorf("ESC survived")
+	}
+}
+
+func TestPeekFormat(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--format", "json"}, "json"},
+		{[]string{"--format=json"}, "json"},
+		{[]string{"--format", "human"}, "human"},
+		{[]string{}, "human"},
+		{[]string{"--format", "xml"}, "human"},
+		{[]string{"--", "--format", "json"}, "human"},
+	}
+	for _, c := range cases {
+		if got := peekFormat(c.args); got != c.want {
+			t.Errorf("peekFormat(%v) = %q, want %q", c.args, got, c.want)
+		}
+	}
+}
+
+func TestParseInterspersed(t *testing.T) {
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	fs.SetOutput(new(bytes.Buffer))
+	host := fs.String("host", "", "")
+	analyze := fs.Bool("analyze", false, "")
+	format := fs.String("format", "human", "")
+	pos, err := parseInterspersed(fs, []string{"app.customers", "--host", "h", "extra", "--format=json", "--analyze"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *host != "h" || !*analyze || *format != "json" {
+		t.Errorf("flags: host=%q analyze=%v format=%q", *host, *analyze, *format)
+	}
+	if len(pos) != 2 || pos[0] != "app.customers" || pos[1] != "extra" {
+		t.Errorf("pos: %v", pos)
+	}
+}
+
+func TestSplitTarget(t *testing.T) {
+	s, tb, isTable := splitTarget("app")
+	if isTable || s != "app" {
+		t.Errorf("app: %q %q %v", s, tb, isTable)
+	}
+	s, tb, isTable = splitTarget("app.customers.old")
+	if !isTable || s != "app" || tb != "customers.old" {
+		t.Errorf("app.customers.old: %q %q %v", s, tb, isTable)
+	}
+}
+
+func TestReadQuery(t *testing.T) {
+	q, e := readQuery("", strings.NewReader("SELECT 1"))
+	if e != nil || q != "SELECT 1" {
+		t.Errorf("got %q, %v", q, e)
+	}
+	_, e = readQuery("", strings.NewReader(" \n\t "))
+	if e == nil || e.Name != "empty_query" || e.Code != "input" {
+		t.Errorf("empty: %v", e)
+	}
+	_, e = readQuery("", bytes.NewReader(bytes.Repeat([]byte("#"), maxQueryBytes+1)))
+	if e == nil || e.Name != "query_too_large" {
+		t.Errorf("too large: %v", e)
+	}
+	_, e = readQuery("/nonexistent/path/query.sql", strings.NewReader(""))
+	if e == nil || e.Name != "query_file_unreadable" {
+		t.Errorf("missing file: %v", e)
+	}
+}
+
+func TestKVQuote(t *testing.T) {
+	if got := kvQuote(`a b'c\d`); got != `'a b\'c\\d'` {
+		t.Errorf("kvQuote = %s", got)
+	}
+}
