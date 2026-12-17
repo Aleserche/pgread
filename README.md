@@ -124,6 +124,10 @@ Exit codes: `0` — success, `1` — runtime/configuration/connection error,
 - Names containing a dot cannot be addressed via `schema.table`: only the
   first dot is used as a separator.
 
+## Security
+
+See [SECURITY.md](SECURITY.md) for the security model, known limitations, and how to report a vulnerability privately.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
