@@ -81,8 +81,12 @@ func filterNode(raw json.RawMessage) (*Node, bool) {
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 		return nil, false
 	}
+	nodeType := str(obj["Node Type"])
+	if nodeType == "" {
+		return nil, false
+	}
 	n := &Node{
-		NodeType:            str(obj["Node Type"]),
+		NodeType:            nodeType,
 		RelationName:        str(obj["Relation Name"]),
 		Schema:              str(obj["Schema"]),
 		IndexName:           str(obj["Index Name"]),
@@ -106,7 +110,7 @@ func filterNode(raw json.RawMessage) (*Node, bool) {
 		WorkersLaunched:     number(obj["Workers Launched"]),
 		SortSpaceUsed:       number(obj["Sort Space Used"]),
 		SortSpaceType:       str(obj["Sort Space Type"]),
-		Buffers:             numericMap(obj["Buffers"]),
+		Buffers:             buffers(obj),
 	}
 	if plansRaw, ok := obj["Plans"]; ok {
 		var children []json.RawMessage
@@ -154,22 +158,44 @@ func number(raw json.RawMessage) *float64 {
 	return &f
 }
 
-func numericMap(raw json.RawMessage) map[string]float64 {
-	if len(raw) == 0 {
-		return nil
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]float64, len(m))
-	for k, v := range m {
-		f := number(v)
-		if f == nil {
-			continue
+var bufferKeys = map[string]string{
+	"Shared Hit Blocks":     "shared_hit",
+	"Shared Read Blocks":    "shared_read",
+	"Shared Dirtied Blocks": "shared_dirtied",
+	"Shared Written Blocks": "shared_written",
+	"Local Hit Blocks":      "local_hit",
+	"Local Read Blocks":     "local_read",
+	"Local Dirtied Blocks":  "local_dirtied",
+	"Local Written Blocks":  "local_written",
+	"Temp Read Blocks":      "temp_read",
+	"Temp Written Blocks":   "temp_written",
+}
+
+// buffers collects allowlisted buffer counters. PostgreSQL emits them as
+// direct node fields ("Shared Hit Blocks", ...); a nested "Buffers" object is
+// also accepted for forward compatibility. Unknown keys are dropped.
+func buffers(obj map[string]json.RawMessage) map[string]float64 {
+	out := map[string]float64{}
+	collect := func(m map[string]json.RawMessage) {
+		for k, outKey := range bufferKeys {
+			raw, ok := m[k]
+			if !ok {
+				continue
+			}
+			f := number(raw)
+			if f == nil {
+				continue
+			}
+			out[outKey] = *f
 		}
-		out[k] = *f
 	}
+	if raw, ok := obj["Buffers"]; ok {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err == nil {
+			collect(m)
+		}
+	}
+	collect(obj)
 	if len(out) == 0 {
 		return nil
 	}

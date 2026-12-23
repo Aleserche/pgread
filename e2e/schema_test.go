@@ -30,8 +30,8 @@ func TestSchemaList(t *testing.T) {
 	if !ok {
 		t.Fatalf("schemas missing app: %+v", env.Schemas)
 	}
-	if app.Relations != 3 {
-		t.Errorf("app relations = %d, want 3", app.Relations)
+	if app.Relations != 4 {
+		t.Errorf("app relations = %d, want 4", app.Relations)
 	}
 	if _, ok := byName["public"]; !ok {
 		t.Errorf("schemas missing public: %+v", env.Schemas)
@@ -64,6 +64,7 @@ func TestSchemaAppDetail(t *testing.T) {
 			"customers":   "table",
 			"orders":      "table",
 			"v_customers": "view",
+			"metrics":     "table",
 		}
 		if len(env.Relations) != len(wantRelations) {
 			t.Errorf("relations = %+v, want %d entries", env.Relations, len(wantRelations))
@@ -79,15 +80,32 @@ func TestSchemaAppDetail(t *testing.T) {
 			}
 		}
 
-		if !slices.Equal(env.Sequences, []string{"seq1"}) {
-			t.Errorf("sequences = %v, want [seq1]", env.Sequences)
+		if len(env.Sequences) != 2 {
+			t.Errorf("sequences = %+v, want 2 entries", env.Sequences)
 		}
-		if !slices.Equal(env.EnumTypes, []string{"mood"}) {
-			t.Errorf("enum_types = %v, want [mood]", env.EnumTypes)
+		for _, wantName := range []string{"metrics_id_seq", "seq1"} {
+			seq, ok := findSequence(env.Sequences, wantName)
+			if !ok {
+				t.Errorf("sequences missing %q", wantName)
+				continue
+			}
+			if seq.Extension {
+				t.Errorf("sequence %q extension = true, want false", wantName)
+			}
 		}
 
-		if len(env.Functions) != 3 {
-			t.Errorf("functions = %+v, want 3 entries", env.Functions)
+		if len(env.EnumTypes) != 1 {
+			t.Errorf("enum_types = %+v, want 1 entry", env.EnumTypes)
+		}
+		mood, ok := findEnum(env.EnumTypes, "mood")
+		if !ok {
+			t.Errorf("enum_types missing mood")
+		} else if mood.Extension {
+			t.Errorf("enum type mood extension = true, want false")
+		}
+
+		if len(env.Functions) != 5 {
+			t.Errorf("functions = %+v, want 5 entries", env.Functions)
 		}
 		wantFuncs := []struct {
 			name, args, returns, kind string
@@ -112,6 +130,18 @@ func TestSchemaAppDetail(t *testing.T) {
 				t.Errorf("function %s kind = %q, want %q", want.name, fn.Kind, want.kind)
 			}
 		}
+		addInt, ok := findFunction(env.Functions, "add_int")
+		if !ok {
+			t.Errorf("functions missing add_int")
+		} else if addInt.Kind != "function" {
+			t.Errorf("function add_int kind = %q, want function", addInt.Kind)
+		}
+		totalSum, ok := findFunction(env.Functions, "total_sum")
+		if !ok {
+			t.Errorf("functions missing total_sum")
+		} else if totalSum.Kind != "aggregate" {
+			t.Errorf("function total_sum kind = %q, want aggregate", totalSum.Kind)
+		}
 	})
 
 	t.Run("human", func(t *testing.T) {
@@ -125,10 +155,10 @@ func TestSchemaAppDetail(t *testing.T) {
 		}
 		for _, want := range []string{
 			"schema: app",
-			"customers", "orders", "v_customers",
+			"customers", "orders", "v_customers", "metrics",
 			"table", "view",
-			"seq1", "mood",
-			"leaky", "echo_int", "trg_fn",
+			"seq1", "metrics_id_seq", "mood",
+			"leaky", "echo_int", "trg_fn", "add_int", "total_sum",
 			"integer", "trigger",
 		} {
 			if !strings.Contains(res.stdout, want) {
@@ -250,6 +280,12 @@ func TestSchemaCustomersTable(t *testing.T) {
 			if c.Type == "not_null" {
 				t.Errorf("constraints must not contain not_null constraints: %+v", c)
 			}
+			if !c.Validated {
+				t.Errorf("constraint %q validated = false, want true", c.Name)
+			}
+			if c.Deferrable {
+				t.Errorf("constraint %q deferrable = true, want false", c.Name)
+			}
 		}
 		pk, ok := findConstraint(env.Constraints, "customers_pkey")
 		if !ok {
@@ -270,8 +306,28 @@ func TestSchemaCustomersTable(t *testing.T) {
 			t.Errorf("ssn_not_canary constraint = %+v, want check on [ssn]", chk)
 		}
 
-		if !slices.Equal(env.Triggers, []string{"trg_customers"}) {
-			t.Errorf("triggers = %v, want [trg_customers]", env.Triggers)
+		if len(env.Triggers) != 1 {
+			t.Errorf("triggers = %+v, want 1 entry", env.Triggers)
+		}
+		trg, ok := findTrigger(env.Triggers, "trg_customers")
+		if !ok {
+			t.Errorf("triggers missing trg_customers")
+		} else {
+			if trg.Timing != "before" {
+				t.Errorf("trigger timing = %q, want before", trg.Timing)
+			}
+			if !slices.Equal(trg.Events, []string{"insert"}) {
+				t.Errorf("trigger events = %v, want [insert]", trg.Events)
+			}
+			if trg.Level != "row" {
+				t.Errorf("trigger level = %q, want row", trg.Level)
+			}
+			if trg.Enabled != "origin" {
+				t.Errorf("trigger enabled = %q, want origin", trg.Enabled)
+			}
+			if trg.Function != "app.trg_fn" {
+				t.Errorf("trigger function = %q, want app.trg_fn", trg.Function)
+			}
 		}
 		if len(env.BaseRelations) != 0 {
 			t.Errorf("base_relations = %+v, want none", env.BaseRelations)
@@ -301,6 +357,8 @@ func TestSchemaCustomersTable(t *testing.T) {
 			"(expression)",
 			"ssn_not_canary  check (ssn)",
 			"trg_customers",
+			"before",
+			"app.trg_fn",
 		} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("human table output missing %q", want)
@@ -344,6 +402,12 @@ func TestSchemaOrdersForeignKey(t *testing.T) {
 	}
 	if !slices.Equal(fk.ReferenceColumns, []string{"id"}) {
 		t.Errorf("foreign key reference_columns = %v, want [id]", fk.ReferenceColumns)
+	}
+	if !fk.Validated {
+		t.Errorf("foreign key validated = false, want true")
+	}
+	if fk.Deferrable {
+		t.Errorf("foreign key deferrable = true, want false")
 	}
 	if _, ok := findConstraint(env.Constraints, "orders_pkey"); !ok {
 		t.Errorf("orders constraints missing orders_pkey: %+v", env.Constraints)
@@ -402,6 +466,261 @@ func TestSchemaView(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSchemaMetricsMetadata(t *testing.T) {
+	t.Run("json", func(t *testing.T) {
+		args := []string{"schema", "--format", "json"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "app.metrics")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+
+		env := decodeJSON[tableDetailEnvelope](t, res.stdout)
+		if env.Version != 1 || env.Kind != "table_detail" {
+			t.Errorf("version/kind = %d/%q, want 1/table_detail", env.Version, env.Kind)
+		}
+		if env.Schema != "app" || env.Name != "metrics" {
+			t.Errorf("table = %s.%s, want app.metrics", env.Schema, env.Name)
+		}
+		if env.RelationKind != "table" {
+			t.Errorf("relation_kind = %q, want table", env.RelationKind)
+		}
+		if env.Extension {
+			t.Errorf("extension = true, want false")
+		}
+		if !env.RowSecurity {
+			t.Errorf("row_security = false, want true")
+		}
+		if !env.ForceRowSecurity {
+			t.Errorf("force_row_security = false, want true")
+		}
+
+		id, ok := findColumn(env.Columns, "id")
+		if !ok {
+			t.Errorf("columns missing id: %+v", env.Columns)
+		} else {
+			if id.Identity != "by_default" {
+				t.Errorf("column id identity = %q, want by_default", id.Identity)
+			}
+			if !id.NotNull {
+				t.Errorf("column id not_null = false, want true")
+			}
+		}
+		doubled, ok := findColumn(env.Columns, "doubled")
+		if !ok {
+			t.Errorf("columns missing doubled: %+v", env.Columns)
+		} else if doubled.Generated != "stored" {
+			t.Errorf("column doubled generated = %q, want stored", doubled.Generated)
+		}
+		label, ok := findColumn(env.Columns, "label")
+		if !ok {
+			t.Errorf("columns missing label: %+v", env.Columns)
+		} else if label.Type != "text" || !label.NotNull {
+			t.Errorf("column label = %+v, want text NOT NULL", label)
+		}
+
+		uq, ok := findConstraint(env.Constraints, "metrics_label_uq")
+		if !ok {
+			t.Errorf("constraints missing metrics_label_uq: %+v", env.Constraints)
+		} else {
+			if uq.Type != "unique" {
+				t.Errorf("metrics_label_uq type = %q, want unique", uq.Type)
+			}
+			if !uq.Validated {
+				t.Errorf("metrics_label_uq validated = false, want true")
+			}
+			if !uq.Deferrable {
+				t.Errorf("metrics_label_uq deferrable = false, want true")
+			}
+		}
+		nn, ok := findConstraint(env.Constraints, "metrics_label_nn")
+		if !ok {
+			t.Errorf("constraints missing metrics_label_nn: %+v", env.Constraints)
+		} else {
+			if nn.Type != "check" {
+				t.Errorf("metrics_label_nn type = %q, want check", nn.Type)
+			}
+			if nn.Validated {
+				t.Errorf("metrics_label_nn validated = true, want false")
+			}
+			if nn.Deferrable {
+				t.Errorf("metrics_label_nn deferrable = true, want false")
+			}
+		}
+	})
+
+	t.Run("human", func(t *testing.T) {
+		args := []string{"schema"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "app.metrics")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		for _, want := range []string{
+			"app.metrics  [table]",
+			"IDENTITY BY DEFAULT",
+			"GENERATED STORED",
+			"row security: enabled",
+			"row security: forced",
+			"NOT VALID",
+			"DEFERRABLE",
+			"metrics_label_uq",
+			"metrics_label_nn",
+		} {
+			if !strings.Contains(res.stdout, want) {
+				t.Errorf("human metrics output missing %q", want)
+			}
+		}
+	})
+}
+
+func TestSchemaExtensionFiltering(t *testing.T) {
+	t.Run("json_with_extension", func(t *testing.T) {
+		args := []string{"schema", "--format", "json"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "ext")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		env := decodeJSON[schemaDetailEnvelope](t, res.stdout)
+		if len(env.Functions) == 0 {
+			t.Fatalf("ext schema functions = empty, want extension functions")
+		}
+		foundExt := false
+		for _, fn := range env.Functions {
+			if fn.Extension {
+				foundExt = true
+				break
+			}
+		}
+		if !foundExt {
+			t.Errorf("ext schema has no function with extension=true: %+v", env.Functions)
+		}
+	})
+
+	t.Run("json_without_extension", func(t *testing.T) {
+		args := []string{"schema", "--format", "json", "--without-extension-objects"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "ext")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		if strings.Contains(res.stdout, `"extension":true`) {
+			t.Errorf("filtered output still contains extension=true: %s", redactForLog(res.stdout))
+		}
+		env := decodeJSON[schemaDetailEnvelope](t, res.stdout)
+		if env.Relations == nil || len(env.Relations) != 0 {
+			t.Errorf("relations = %+v, want non-nil empty", env.Relations)
+		}
+		if env.Sequences == nil || len(env.Sequences) != 0 {
+			t.Errorf("sequences = %+v, want non-nil empty", env.Sequences)
+		}
+		if env.EnumTypes == nil || len(env.EnumTypes) != 0 {
+			t.Errorf("enum_types = %+v, want non-nil empty", env.EnumTypes)
+		}
+		if env.Functions == nil || len(env.Functions) != 0 {
+			t.Errorf("functions = %+v, want non-nil empty", env.Functions)
+		}
+	})
+
+	t.Run("human_with_extension", func(t *testing.T) {
+		args := []string{"schema"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "ext")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		if !strings.Contains(res.stdout, "[extension]") {
+			t.Errorf("human ext output missing [extension]: %s", redactForLog(res.stdout))
+		}
+	})
+
+	t.Run("human_without_extension", func(t *testing.T) {
+		args := []string{"schema", "--without-extension-objects"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "ext")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		if strings.Contains(res.stdout, "[extension]") {
+			t.Errorf("human filtered output still contains [extension]: %s", redactForLog(res.stdout))
+		}
+	})
+}
+
+func TestSchemaTwoArgTarget(t *testing.T) {
+	t.Run("json", func(t *testing.T) {
+		args := []string{"schema", "--format", "json"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "dot.schema", "t1")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		env := decodeJSON[tableDetailEnvelope](t, res.stdout)
+		if env.Schema != "dot.schema" || env.Name != "t1" {
+			t.Errorf("table = %s.%s, want dot.schema.t1", env.Schema, env.Name)
+		}
+		if env.RelationKind != "table" {
+			t.Errorf("relation_kind = %q, want table", env.RelationKind)
+		}
+	})
+
+	t.Run("human", func(t *testing.T) {
+		args := []string{"schema"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "dot.schema", "t1")
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("expected empty stderr, got: %s", redactForLog(res.stderr))
+		}
+		if !strings.Contains(res.stdout, "dot.schema.t1  [table]") {
+			t.Errorf("human output missing dot.schema.t1 [table]: %s", redactForLog(res.stdout))
+		}
+	})
+
+	t.Run("single_arg_dotted_schema_does_not_resolve", func(t *testing.T) {
+		args := []string{"schema", "--format", "json"}
+		args = append(args, connFlagsFor("tester")...)
+		args = append(args, "dot.schema.t1")
+		res := runCLI(t, args, "")
+		errObj, _ := requireJSONError(t, res, 1)
+		if errObj.Code != "not_found" {
+			t.Errorf("error code = %q, want not_found", errObj.Code)
+		}
+		if errObj.Name != "relation_not_found" && errObj.Name != "schema_not_found" {
+			t.Errorf("error name = %q, want relation_not_found or schema_not_found", errObj.Name)
+		}
+	})
+}
+
+func TestVersion(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"version"}} {
+		res := runCLI(t, args, "")
+		requireExit(t, res, 0)
+		if res.stderr != "" {
+			t.Errorf("%v: expected empty stderr, got: %s", args, redactForLog(res.stderr))
+		}
+		if res.stdout != "pgread 0.1.0\n" {
+			t.Errorf("%v: stdout = %q, want %q", args, res.stdout, "pgread 0.1.0\n")
+		}
+	}
 }
 
 func TestSchemaNotFound(t *testing.T) {

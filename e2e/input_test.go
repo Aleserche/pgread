@@ -38,6 +38,28 @@ func TestExplainInputErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("submillisecond_timeouts", func(t *testing.T) {
+		for _, tc := range []struct {
+			flag string
+			val  string
+			name string
+		}{
+			{"--timeout", "500us", "invalid_timeout"},
+			{"--lock-timeout", "1us", "invalid_lock_timeout"},
+		} {
+			args := []string{"explain", tc.flag, tc.val, "--format", "json"}
+			args = append(args, connFlagsFor("tester")...)
+			res := runCLI(t, args, "SELECT 1")
+			errObj, _ := requireJSONError(t, res, 2)
+			if errObj.Code != "usage" {
+				t.Errorf("%s: error code = %q, want usage", tc.flag, errObj.Code)
+			}
+			if errObj.Name != tc.name {
+				t.Errorf("%s: error name = %q, want %q", tc.flag, errObj.Name, tc.name)
+			}
+		}
+	})
+
 	t.Run("multi_statement", func(t *testing.T) {
 		args := []string{"explain", "--format", "json"}
 		args = append(args, connFlagsFor("tester")...)

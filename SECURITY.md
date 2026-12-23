@@ -9,6 +9,9 @@ read-only enforcement are especially welcome.
 `pgread` is pre-1.0. Only the latest commit on `main` (and the latest tagged
 release, once one exists) receives security fixes.
 
+- PostgreSQL 14 through 18.
+- Linux and macOS (Unix-only).
+
 ## Security model
 
 The guarantees below are described in detail in [README.md](README.md). In
@@ -16,17 +19,21 @@ short:
 
 - **Read-only enforcement.** Sessions use `default_transaction_read_only=on`;
   every command runs inside `BEGIN READ ONLY` with statement, lock, and
-  idle-in-transaction timeouts. Only the `schema` and `explain` commands
-  exist; arbitrary SQL is never executed.
+  idle-in-transaction timeouts (duration flags have a 1ms minimum). Only the
+  `schema`, `explain`, and `stats` commands exist; arbitrary SQL is never
+  executed.
 - **No data or literals in output.** `schema` reads structural catalog
   metadata only. `explain` filters the JSON plan through a strict allowlist
   of structural fields; expression-bearing fields (`Filter`, `Index Cond`,
-  `Output`, `Sort Key`, ...) and unknown fields are dropped. Defaults, check
+  `Output`, `Sort Key`, ...) and unknown fields are dropped. Buffer counters
+  are allowlisted by fixed key names and numeric values only. Defaults, check
   expressions, view definitions, function bodies, comments, RLS policies,
-  partition bounds, and enum labels are excluded.
+  partition bounds, and enum labels are excluded. `stats` reads only
+  aggregate counters, sizes, and timestamps from PostgreSQL statistics views;
+  it never reads row values, query text, or `application_name`.
 - **Query text is never echoed.** For `explain`, the query is accepted only
   from stdin or `--file`, limited to 1 MiB, never printed, never logged, and
-  never written to disk.
+  never written to disk by pgread.
 - **Normalized errors.** Only the SQLSTATE, a symbolic name from a static
   table, and an optional line/column are emitted. Server messages, detail,
   and hint are dropped; transport and TLS failures are mapped to fixed
@@ -34,8 +41,10 @@ short:
 - **Credential handling.** Passwords come only from `~/.pgpass` or the file
   named by `PGPASSFILE`, which must be a regular file with mode `0600` owned
   by the current user. `PGPASSWORD` is ignored; a `password` or `passfile`
-  key inside a service file is refused. Passwords and connection strings never
-  appear in argv, output, or errors.
+  key inside a service file is refused. Service files must be regular files
+  owned by the current user or root and must not be writable by group or
+  others. Passwords and connection strings never appear in argv, output, or
+  errors.
 - **Transport.** `sslmode=verify-full` is the default; any other mode requires
   an explicit `--sslmode`.
 - **Clean environment.** Only `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`,
@@ -50,8 +59,16 @@ short:
 `--analyze` is opt-in, runs inside a READ ONLY transaction (DML fails with
 SQLSTATE 25006), and is refused for superusers and members of
 `pg_read_server_files`, `pg_execute_server_program`, and
-`pg_write_server_files`. It is designed for trusted queries only; see
+`pg_write_server_files`. It also requests `BUFFERS`; only allowlisted numeric
+buffer counters are emitted. It is designed for trusted queries only; see
 "Out of scope" below.
+
+### Extension-owned objects
+
+`schema` and `stats` mark objects owned by extensions (`extension: true`).
+Use `--without-extension-objects` to omit them from schema listings and
+per-schema statistics tables. Explicit relation targets are returned as
+requested.
 
 ## Out of scope
 
@@ -61,6 +78,10 @@ The following are known limitations rather than vulnerabilities:
   constraint, view, function, trigger, sequence, and enum type names are
   shown by design. Do not share output if identifiers themselves are
   confidential.
+- **Statistics are aggregate workload metadata.** `stats` output includes
+  cumulative counters, tuple estimates, sizes, and maintenance timestamps.
+  These are not row values, but they can reveal workload volume and should be
+  shared according to your policy for usage statistics.
 - **External side effects of `--analyze`.** READ ONLY blocks writes made
   through SQL, but it cannot undo side effects performed outside the
   transaction by extensions or functions (for example `dblink`, HTTP
@@ -68,18 +89,24 @@ The following are known limitations rather than vulnerabilities:
   marked `IMMUTABLE` that the planner evaluates while planning `EXPLAIN`
   without `--analyze`. Run `--analyze` only for trusted queries and under a
   role without superuser or file-access privileges.
+- **Server-side logging and observability.** pgread never prints, logs, or
+  writes query text, but PostgreSQL itself may log statements or failing
+  statements with literals depending on server settings (`log_statement`,
+  `log_min_error_statement`, `auto_explain`, and similar), and
+  `pg_stat_activity` or `pg_stat_statements` may observe the query while it
+  runs or after it completes. Configure the server accordingly.
 - **Compromised local account.** If an attacker can read your home directory,
-  modify `~/.pgpass`, or observe your process environment, the tool's
-  credential policy cannot protect you.
-- **Query text stored by the shell.** When you pass a query through a
-  heredoc, pipe, or `--file`, shell history or editor backups are outside
-  `pgread`'s control.
+  modify `~/.pgpass` or your service file, or observe your process
+  environment, the tool's credential policy cannot protect you.
+- **Query text stored by the shell or filesystem.** When you pass a query
+  through a heredoc, pipe, or `--file`, shell history, editor backups, and the
+  query file itself are outside `pgread`'s control.
 - **Role privileges on the server.** Read-only is enforced by `pgread` and by
   PostgreSQL transactions, but you should still connect with the
   least-privilege role appropriate for triage.
-- **Identifiers containing a dot.** `schema.table` is split at the first dot,
-  so relations whose names contain dots cannot be addressed by `schema`; a
-  malformed target produces the normal normalized error and no data.
+- **Identifiers containing a dot.** The single-argument `schema.table` form
+  splits at the first dot; use the two-argument `<schema> <table>` form when a
+  schema name contains a dot. Names are matched exactly (no SQL case folding).
 - **Dummy test credentials.** Passwords in the `e2e/` suite (for example
   `s3cr3t-pass` and `reader-pass`) belong to ephemeral local test containers
   created by the tests. They are not real credentials.

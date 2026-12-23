@@ -10,14 +10,15 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"pgread/internal/catalog"
-	"pgread/internal/pgerr"
-	"pgread/internal/plan"
+	"github.com/Aleserche/pgread/internal/catalog"
+	"github.com/Aleserche/pgread/internal/pgerr"
+	"github.com/Aleserche/pgread/internal/plan"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -32,6 +33,24 @@ const (
 	millisecond = time.Millisecond
 	hour        = time.Hour
 )
+
+// BuildVersion is the pgread release version, injected by the Makefile via
+// -ldflags "-X github.com/Aleserche/pgread/internal/app.BuildVersion=...".
+// When empty or "dev", version output falls back to Go build info.
+var BuildVersion = "dev"
+
+func effectiveVersion() string {
+	if BuildVersion != "" && BuildVersion != "dev" {
+		return strings.TrimPrefix(BuildVersion, "v")
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return strings.TrimPrefix(bi.Main.Version, "v")
+	}
+	if BuildVersion != "" {
+		return BuildVersion
+	}
+	return "dev"
+}
 
 type connFlags struct {
 	service, host, dbname, user, sslmode string
@@ -140,6 +159,12 @@ func Run(args []string, in io.Reader, out, errOut io.Writer) int {
 	case "help", "-h", "--help":
 		printUsage(out)
 		return 0
+	case "version", "-version", "--version":
+		if len(args) != 1 {
+			return renderErr(pgerr.Usage("too_many_arguments", "version takes no arguments"))
+		}
+		fmt.Fprintf(out, "pgread %s\n", effectiveVersion())
+		return 0
 	case "schema":
 		if e := runSchema(args[1:], out); e != nil {
 			return renderErr(e)
@@ -150,8 +175,13 @@ func Run(args []string, in io.Reader, out, errOut io.Writer) int {
 			return renderErr(e)
 		}
 		return 0
+	case "stats":
+		if e := runStats(args[1:], out); e != nil {
+			return renderErr(e)
+		}
+		return 0
 	default:
-		return renderErr(pgerr.Usage("unknown_command", "unknown command; use schema or explain"))
+		return renderErr(pgerr.Usage("unknown_command", "unknown command; use schema, explain, stats, or version"))
 	}
 }
 
@@ -159,13 +189,17 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `pgread - read-only PostgreSQL triage helper
 
 Usage:
-  pgread schema  [connection flags] [--format human|json] [schema | schema.table]
+  pgread schema  [connection flags] [--format human|json] [--without-extension-objects] [schema | schema.table | schema table]
   pgread explain [connection flags] [--format human|json] [--analyze] [--file PATH]
+  pgread stats   [connection flags] [--format human|json] [--without-extension-objects] [schema | schema.table | schema table]
+  pgread version
   pgread help
 
 Commands:
   schema   list schemas, objects of a schema, or structural details of one relation
   explain  show the filtered plan of one SQL statement read from stdin or --file
+  stats    show cumulative table/index statistics and sizes (never row values)
+  version  print the pgread version
 
 Connection flags (precedence: flags > service file > environment > defaults):
   --service NAME        section of ~/.pg_service.conf (or PGSERVICE)
@@ -174,8 +208,18 @@ Connection flags (precedence: flags > service file > environment > defaults):
   --dbname NAME         default = user     (env PGDATABASE)
   --user NAME           default = OS user  (env PGUSER)
   --sslmode MODE        default verify-full (env PGSSLMODE); disable|allow|prefer|require|verify-ca|verify-full
-  --timeout DURATION    statement_timeout, default 5s
-  --lock-timeout DUR    lock_timeout, default 500ms
+  --timeout DURATION    statement_timeout, default 5s (minimum 1ms)
+  --lock-timeout DUR    lock_timeout, default 500ms (minimum 1ms)
+
+Command flags:
+  --format human|json   output format (default human)
+  --analyze             explain only: execute inside READ ONLY and request BUFFERS (not allowed for superusers/file roles)
+  --file PATH           explain only: read query from PATH instead of stdin
+  --without-extension-objects  schema/stats: omit objects owned by extensions
+
+Targets: schema, schema.table, or two positional arguments <schema> <table>
+(the two-argument form handles schema names containing dots). Names match
+exactly; unquoted SQL identifiers are not case-folded.
 
 The password is read only from ~/.pgpass (or PGPASSFILE), which must be a
 regular file with mode 0600 owned by you. PGPASSWORD and passwords inside
@@ -188,11 +232,15 @@ Exit codes: 0 success, 1 runtime/config error, 2 usage/input error.
 }
 
 func printSchemaUsage(w io.Writer) {
-	fmt.Fprint(w, "Usage: pgread schema [connection flags] [--format human|json] [schema | schema.table]\n")
+	fmt.Fprint(w, "Usage: pgread schema [connection flags] [--format human|json] [--without-extension-objects] [schema | schema.table | schema table]\n")
 }
 
 func printExplainUsage(w io.Writer) {
 	fmt.Fprint(w, "Usage: pgread explain [connection flags] [--format human|json] [--analyze] [--file PATH] < query.sql\n")
+}
+
+func printStatsUsage(w io.Writer) {
+	fmt.Fprint(w, "Usage: pgread stats [connection flags] [--format human|json] [--without-extension-objects] [schema | schema.table | schema table]\n")
 }
 
 func newFlagSet(name string) *flag.FlagSet {
@@ -248,6 +296,7 @@ func runSchema(args []string, out io.Writer) *pgerr.Error {
 	cf := newConnFlags()
 	cf.register(fs)
 	format := fs.String("format", "human", "")
+	withoutExt := fs.Bool("without-extension-objects", false, "")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -259,8 +308,9 @@ func runSchema(args []string, out io.Writer) *pgerr.Error {
 	if *format != "human" && *format != "json" {
 		return pgerr.Usage("invalid_format", "--format must be human or json")
 	}
-	if len(pos) > 1 {
-		return pgerr.Usage("too_many_arguments", "schema accepts at most one target argument")
+	schemaName, tableName, isTable, terr := parseTargetArgs(pos)
+	if terr != nil {
+		return terr
 	}
 	cf.recordSet(fs)
 
@@ -292,15 +342,11 @@ func runSchema(args []string, out io.Writer) *pgerr.Error {
 		return renderSchemaListHuman(out, list)
 	}
 
-	target := pos[0]
-	if schema, table, isTable := splitTarget(target); isTable {
-		if schema == "" || table == "" {
-			return pgerr.Usage("invalid_target", "target must be schema or schema.table")
-		}
+	if isTable {
 		var detail *catalog.TableDetail
 		if e := withTx(ctx, cfg, func(tx pgx.Tx) *pgerr.Error {
 			var err error
-			detail, err = catalog.Table(ctx, tx, schema, table)
+			detail, err = catalog.Table(ctx, tx, schemaName, tableName)
 			if errors.Is(err, catalog.ErrNotFound) {
 				return &pgerr.Error{Code: "not_found", Name: "relation_not_found", Message: "relation not found"}
 			}
@@ -323,7 +369,7 @@ func runSchema(args []string, out io.Writer) *pgerr.Error {
 	var detail *catalog.SchemaDetail
 	if e := withTx(ctx, cfg, func(tx pgx.Tx) *pgerr.Error {
 		var err error
-		detail, err = catalog.SchemaObjects(ctx, tx, target)
+		detail, err = catalog.SchemaObjects(ctx, tx, schemaName)
 		if errors.Is(err, catalog.ErrNotFound) {
 			return &pgerr.Error{Code: "not_found", Name: "schema_not_found", Message: "schema not found"}
 		}
@@ -334,6 +380,9 @@ func runSchema(args []string, out io.Writer) *pgerr.Error {
 	}); e != nil {
 		return e
 	}
+	if *withoutExt {
+		filterSchemaDetail(detail)
+	}
 	if *format == "json" {
 		if err := writeJSON(out, schemaDetailEnvelope{Version: Version, Kind: "schema_detail", SchemaDetail: detail}); err != nil {
 			return pgerr.Local("internal", "output_error", "could not write output")
@@ -341,6 +390,60 @@ func runSchema(args []string, out io.Writer) *pgerr.Error {
 		return nil
 	}
 	return renderSchemaDetailHuman(out, detail)
+}
+
+// parseTargetArgs accepts no target, one target (schema or schema.table), or
+// two explicit positional arguments (<schema> <table>) which make schema names
+// containing dots addressable.
+func parseTargetArgs(pos []string) (schemaName, tableName string, isTable bool, e *pgerr.Error) {
+	switch len(pos) {
+	case 0:
+		return "", "", false, nil
+	case 1:
+		schemaName, tableName, isTable = splitTarget(pos[0])
+		if schemaName == "" || (isTable && tableName == "") {
+			return "", "", false, pgerr.Usage("invalid_target", "target must be schema, schema.table, or schema table")
+		}
+		return schemaName, tableName, isTable, nil
+	case 2:
+		if pos[0] == "" || pos[1] == "" {
+			return "", "", false, pgerr.Usage("invalid_target", "target must be schema, schema.table, or schema table")
+		}
+		return pos[0], pos[1], true, nil
+	default:
+		return "", "", false, pgerr.Usage("too_many_arguments", "accepts at most two target arguments: schema or schema table")
+	}
+}
+
+func filterSchemaDetail(d *catalog.SchemaDetail) {
+	rels := make([]catalog.Relation, 0, len(d.Relations))
+	for _, r := range d.Relations {
+		if !r.Extension {
+			rels = append(rels, r)
+		}
+	}
+	d.Relations = rels
+	seqs := make([]catalog.Sequence, 0, len(d.Sequences))
+	for _, s := range d.Sequences {
+		if !s.Extension {
+			seqs = append(seqs, s)
+		}
+	}
+	d.Sequences = seqs
+	enums := make([]catalog.EnumType, 0, len(d.EnumTypes))
+	for _, e := range d.EnumTypes {
+		if !e.Extension {
+			enums = append(enums, e)
+		}
+	}
+	d.EnumTypes = enums
+	funcs := make([]catalog.Function, 0, len(d.Functions))
+	for _, f := range d.Functions {
+		if !f.Extension {
+			funcs = append(funcs, f)
+		}
+	}
+	d.Functions = funcs
 }
 
 func splitTarget(target string) (schema, table string, isTable bool) {
@@ -403,7 +506,7 @@ func runExplain(args []string, in io.Reader, out io.Writer) *pgerr.Error {
 		}
 		prefix := "EXPLAIN (FORMAT JSON"
 		if *analyze {
-			prefix += ", ANALYZE"
+			prefix += ", ANALYZE, BUFFERS"
 		}
 		prefix += ") "
 		sqlText := prefix + query
@@ -428,6 +531,107 @@ func runExplain(args []string, in io.Reader, out io.Writer) *pgerr.Error {
 		return nil
 	}
 	return renderExplainHuman(out, *analyze, result)
+}
+
+func runStats(args []string, out io.Writer) *pgerr.Error {
+	fs := newFlagSet("stats")
+	cf := newConnFlags()
+	cf.register(fs)
+	format := fs.String("format", "human", "")
+	withoutExt := fs.Bool("without-extension-objects", false, "")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printStatsUsage(out)
+			return nil
+		}
+		return pgerr.Usage("invalid_flags", "invalid command-line flags")
+	}
+	if *format != "human" && *format != "json" {
+		return pgerr.Usage("invalid_format", "--format must be human or json")
+	}
+	schemaName, tableName, isTable, terr := parseTargetArgs(pos)
+	if terr != nil {
+		return terr
+	}
+	cf.recordSet(fs)
+
+	cfg, perr := resolveConn(cf)
+	if perr != nil {
+		return perr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), overallTimeout(cf))
+	defer cancel()
+
+	if len(pos) == 0 {
+		var list *catalog.StatsList
+		if e := withTx(ctx, cfg, func(tx pgx.Tx) *pgerr.Error {
+			var err error
+			list, err = catalog.StatsSchemas(ctx, tx, *withoutExt)
+			if err != nil {
+				return pgerr.FromDB(err, "")
+			}
+			return nil
+		}); e != nil {
+			return e
+		}
+		if *format == "json" {
+			if err := writeJSON(out, statsListEnvelope{Version: Version, Kind: "stats_list", StatsList: list}); err != nil {
+				return pgerr.Local("internal", "output_error", "could not write output")
+			}
+			return nil
+		}
+		return renderStatsListHuman(out, list)
+	}
+
+	if isTable {
+		var detail *catalog.TableStatsDetail
+		if e := withTx(ctx, cfg, func(tx pgx.Tx) *pgerr.Error {
+			var err error
+			detail, err = catalog.TableStatsDetailFor(ctx, tx, schemaName, tableName)
+			if errors.Is(err, catalog.ErrNotFound) {
+				return &pgerr.Error{Code: "not_found", Name: "relation_not_found", Message: "relation not found"}
+			}
+			if errors.Is(err, catalog.ErrStatsUnavailable) {
+				return &pgerr.Error{Code: "not_found", Name: "stats_unavailable", Message: "statistics are not available for this relation"}
+			}
+			if err != nil {
+				return pgerr.FromDB(err, "")
+			}
+			return nil
+		}); e != nil {
+			return e
+		}
+		if *format == "json" {
+			if err := writeJSON(out, statsTableEnvelope{Version: Version, Kind: "stats_table", TableStatsDetail: detail}); err != nil {
+				return pgerr.Local("internal", "output_error", "could not write output")
+			}
+			return nil
+		}
+		return renderStatsTableHuman(out, detail)
+	}
+
+	var detail *catalog.SchemaStats
+	if e := withTx(ctx, cfg, func(tx pgx.Tx) *pgerr.Error {
+		var err error
+		detail, err = catalog.SchemaStatsFor(ctx, tx, schemaName, *withoutExt)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return &pgerr.Error{Code: "not_found", Name: "schema_not_found", Message: "schema not found"}
+		}
+		if err != nil {
+			return pgerr.FromDB(err, "")
+		}
+		return nil
+	}); e != nil {
+		return e
+	}
+	if *format == "json" {
+		if err := writeJSON(out, statsDetailEnvelope{Version: Version, Kind: "stats_detail", SchemaStats: detail}); err != nil {
+			return pgerr.Local("internal", "output_error", "could not write output")
+		}
+		return nil
+	}
+	return renderStatsSchemaHuman(out, detail)
 }
 
 // readQuery reads at most maxQueryBytes from file (or stdin when file is

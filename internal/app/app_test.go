@@ -5,6 +5,9 @@ import (
 	"flag"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Aleserche/pgread/internal/catalog"
 )
 
 func TestSafe(t *testing.T) {
@@ -90,5 +93,109 @@ func TestReadQuery(t *testing.T) {
 func TestKVQuote(t *testing.T) {
 	if got := kvQuote(`a b'c\d`); got != `'a b\'c\\d'` {
 		t.Errorf("kvQuote = %s", got)
+	}
+}
+
+func TestEffectiveVersion(t *testing.T) {
+	old := BuildVersion
+	t.Cleanup(func() { BuildVersion = old })
+
+	BuildVersion = "0.1.0"
+	if got := effectiveVersion(); got != "0.1.0" {
+		t.Errorf("version = %q, want 0.1.0", got)
+	}
+	BuildVersion = "v1.2.3"
+	if got := effectiveVersion(); got != "1.2.3" {
+		t.Errorf("version = %q, want 1.2.3", got)
+	}
+}
+
+func TestParseTargetArgs(t *testing.T) {
+	cases := []struct {
+		pos     []string
+		schema  string
+		table   string
+		isTable bool
+		errName string
+	}{
+		{nil, "", "", false, ""},
+		{[]string{"app"}, "app", "", false, ""},
+		{[]string{"app.customers"}, "app", "customers", true, ""},
+		{[]string{"dot.schema", "t1"}, "dot.schema", "t1", true, ""},
+		{[]string{"dot.schema", ""}, "", "", false, "invalid_target"},
+		{[]string{".foo"}, "", "", false, "invalid_target"},
+		{[]string{"a", "b", "c"}, "", "", false, "too_many_arguments"},
+	}
+	for _, c := range cases {
+		schema, table, isTable, e := parseTargetArgs(c.pos)
+		if c.errName != "" {
+			if e == nil || e.Name != c.errName || e.Code != "usage" {
+				t.Errorf("parseTargetArgs(%v) err = %v, want usage/%s", c.pos, e, c.errName)
+			}
+			continue
+		}
+		if e != nil {
+			t.Errorf("parseTargetArgs(%v): unexpected error %v", c.pos, e)
+			continue
+		}
+		if schema != c.schema || table != c.table || isTable != c.isTable {
+			t.Errorf("parseTargetArgs(%v) = (%q, %q, %v), want (%q, %q, %v)",
+				c.pos, schema, table, isTable, c.schema, c.table, c.isTable)
+		}
+	}
+}
+
+func TestTimeoutValidationMinimum(t *testing.T) {
+	for _, c := range []struct {
+		flag string
+		set  func(*connFlags)
+		name string
+	}{
+		{"timeout", func(c *connFlags) { c.timeout = 500 * time.Microsecond }, "invalid_timeout"},
+		{"lock-timeout", func(c *connFlags) { c.lockTimeout = time.Microsecond }, "invalid_lock_timeout"},
+	} {
+		cf := newConnFlags()
+		cf.set[c.flag] = true
+		c.set(cf)
+		if _, e := resolveConn(cf); e == nil || e.Name != c.name || e.Code != "usage" {
+			t.Errorf("%s: got %v, want usage/%s", c.flag, e, c.name)
+		}
+	}
+}
+
+func TestFilterSchemaDetail(t *testing.T) {
+	d := &catalog.SchemaDetail{
+		Schema:    "s",
+		Relations: []catalog.Relation{{Name: "t"}, {Name: "ext_t", Extension: true}},
+		Sequences: []catalog.Sequence{{Name: "seq"}, {Name: "ext_seq", Extension: true}},
+		EnumTypes: []catalog.EnumType{{Name: "e"}, {Name: "ext_e", Extension: true}},
+		Functions: []catalog.Function{{Name: "f"}, {Name: "ext_f", Extension: true}},
+	}
+	filterSchemaDetail(d)
+	if len(d.Relations) != 1 || d.Relations[0].Name != "t" {
+		t.Errorf("relations = %+v", d.Relations)
+	}
+	if len(d.Sequences) != 1 || d.Sequences[0].Name != "seq" {
+		t.Errorf("sequences = %+v", d.Sequences)
+	}
+	if len(d.EnumTypes) != 1 || d.EnumTypes[0].Name != "e" {
+		t.Errorf("enum types = %+v", d.EnumTypes)
+	}
+	if len(d.Functions) != 1 || d.Functions[0].Name != "f" {
+		t.Errorf("functions = %+v", d.Functions)
+	}
+}
+
+func TestFormatBytes(t *testing.T) {
+	for in, want := range map[int64]string{
+		0:       "0 B",
+		1023:    "1023 B",
+		1024:    "1.0 KiB",
+		1536:    "1.5 KiB",
+		1 << 20: "1.0 MiB",
+	} {
+		if got := formatBytes(in); got != want {
+			t.Errorf("formatBytes(%d) = %q, want %q", in, got, want)
+		}
 	}
 }

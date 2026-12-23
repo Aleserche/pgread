@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"syscall"
 )
 
 var (
@@ -15,6 +16,8 @@ var (
 	ErrNotFound = errors.New("service not found")
 	// ErrMalformed means the service file could not be parsed.
 	ErrMalformed = errors.New("service file is malformed")
+	// ErrPerms means the service file has unsafe ownership or permissions.
+	ErrPerms = errors.New("service file must be a regular file owned by you or root and not writable by group or others")
 	// ErrSecretKey means the section contains a forbidden secret-bearing key.
 	ErrSecretKey = errors.New("service file must not contain password or passfile")
 	// ErrTooLarge means the service file exceeds a sane size limit.
@@ -37,16 +40,23 @@ var forbiddenSecretKeys = map[string]bool{
 }
 
 // Load returns the key/value pairs of the named service section.
-func Load(path, service string) (map[string]string, error) {
+func Load(path, service string, uid int) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, ErrNotFound
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, ErrMalformed
 	}
 	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() > maxFileSize {
 		return nil, ErrMalformed
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || (int(sys.Uid) != uid && sys.Uid != 0) || st.Mode().Perm()&0o022 != 0 {
+		return nil, ErrPerms
 	}
 
 	sections := map[string]map[string]string{}

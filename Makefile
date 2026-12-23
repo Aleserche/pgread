@@ -1,10 +1,12 @@
 BIN := pgread
 PREFIX ?= $(HOME)/.local
+VERSION ?= 0.1.0
+LDFLAGS := -X github.com/Aleserche/pgread/internal/app.BuildVersion=$(VERSION)
 
 .PHONY: build install test e2e vet clean
 
 build:
-	go build -trimpath -o bin/$(BIN) ./cmd/pgread
+	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BIN) ./cmd/pgread
 
 install: build
 	install -Dm755 bin/$(BIN) $(PREFIX)/bin/$(BIN)

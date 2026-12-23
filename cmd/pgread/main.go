@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"pgread/internal/app"
+	"github.com/Aleserche/pgread/internal/app"
 )
 
 func main() {

@@ -8,10 +8,11 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
-	"pgread/internal/catalog"
-	"pgread/internal/pgerr"
-	"pgread/internal/plan"
+	"github.com/Aleserche/pgread/internal/catalog"
+	"github.com/Aleserche/pgread/internal/pgerr"
+	"github.com/Aleserche/pgread/internal/plan"
 )
 
 type errorEnvelope struct {
@@ -45,6 +46,24 @@ type explainEnvelope struct {
 	*plan.Result
 }
 
+type statsListEnvelope struct {
+	Version int    `json:"version"`
+	Kind    string `json:"kind"`
+	*catalog.StatsList
+}
+
+type statsDetailEnvelope struct {
+	Version int    `json:"version"`
+	Kind    string `json:"kind"`
+	*catalog.SchemaStats
+}
+
+type statsTableEnvelope struct {
+	Version int    `json:"version"`
+	Kind    string `json:"kind"`
+	*catalog.TableStatsDetail
+}
+
 func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -68,7 +87,7 @@ func renderSchemaDetailHuman(w io.Writer, d *catalog.SchemaDetail) *pgerr.Error 
 	fmt.Fprintf(&b, "schema: %s\n", safe(d.Schema))
 	b.WriteString("relations:\n")
 	for _, r := range d.Relations {
-		fmt.Fprintf(&b, "  %s  %s\n", safe(r.Name), safe(r.Kind))
+		fmt.Fprintf(&b, "  %s  %s%s\n", safe(r.Name), safe(r.Kind), extensionMark(r.Extension))
 	}
 	if len(d.Relations) == 0 {
 		b.WriteString("  (none)\n")
@@ -78,21 +97,21 @@ func renderSchemaDetailHuman(w io.Writer, d *catalog.SchemaDetail) *pgerr.Error 
 		b.WriteString("  (none)\n")
 	}
 	for _, s := range d.Sequences {
-		fmt.Fprintf(&b, "  %s\n", safe(s))
+		fmt.Fprintf(&b, "  %s%s\n", safe(s.Name), extensionMark(s.Extension))
 	}
 	b.WriteString("enum types:\n")
 	if len(d.EnumTypes) == 0 {
 		b.WriteString("  (none)\n")
 	}
-	for _, s := range d.EnumTypes {
-		fmt.Fprintf(&b, "  %s\n", safe(s))
+	for _, e := range d.EnumTypes {
+		fmt.Fprintf(&b, "  %s%s\n", safe(e.Name), extensionMark(e.Extension))
 	}
 	b.WriteString("functions:\n")
 	if len(d.Functions) == 0 {
 		b.WriteString("  (none)\n")
 	}
 	for _, f := range d.Functions {
-		fmt.Fprintf(&b, "  %s(%s) -> %s  [%s]\n", safe(f.Name), safe(f.Args), safe(f.Returns), safe(f.Kind))
+		fmt.Fprintf(&b, "  %s(%s) -> %s  [%s]%s\n", safe(f.Name), safe(f.Args), safe(f.Returns), safe(f.Kind), extensionMark(f.Extension))
 	}
 	if _, err := io.WriteString(w, b.String()); err != nil {
 		return outputErr()
@@ -100,9 +119,22 @@ func renderSchemaDetailHuman(w io.Writer, d *catalog.SchemaDetail) *pgerr.Error 
 	return nil
 }
 
+func extensionMark(ext bool) string {
+	if ext {
+		return "  [extension]"
+	}
+	return ""
+}
+
 func renderTableDetailHuman(w io.Writer, d *catalog.TableDetail) *pgerr.Error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s.%s  [%s]\n", safe(d.Schema), safe(d.Name), safe(d.Kind))
+	fmt.Fprintf(&b, "%s.%s  [%s]%s\n", safe(d.Schema), safe(d.Name), safe(d.Kind), extensionMark(d.Extension))
+	if d.RowSecurity {
+		b.WriteString("row security: enabled\n")
+	}
+	if d.ForceRowSecurity {
+		b.WriteString("row security: forced\n")
+	}
 
 	b.WriteString("columns:\n")
 	for _, c := range d.Columns {
@@ -110,7 +142,14 @@ func renderTableDetailHuman(w io.Writer, d *catalog.TableDetail) *pgerr.Error {
 		if c.NotNull {
 			null = "NOT NULL"
 		}
-		fmt.Fprintf(&b, "  %s  %s  %s\n", safe(c.Name), safe(c.Type), null)
+		extra := ""
+		if c.Identity != "" {
+			extra += "  IDENTITY " + strings.ToUpper(strings.ReplaceAll(safe(c.Identity), "_", " "))
+		}
+		if c.Generated != "" {
+			extra += "  GENERATED " + strings.ToUpper(safe(c.Generated))
+		}
+		fmt.Fprintf(&b, "  %s  %s  %s%s\n", safe(c.Name), safe(c.Type), null, extra)
 	}
 	if len(d.Columns) == 0 {
 		b.WriteString("  (none)\n")
@@ -149,7 +188,14 @@ func renderTableDetailHuman(w io.Writer, d *catalog.TableDetail) *pgerr.Error {
 				ref += "(" + safe(strings.Join(c.ReferenceColumns, ", ")) + ")"
 			}
 		}
-		fmt.Fprintf(&b, "  %s  %s%s%s\n", safe(c.Name), safe(c.Type), cols, ref)
+		extra := ""
+		if !c.Validated {
+			extra += "  NOT VALID"
+		}
+		if c.Deferrable {
+			extra += "  DEFERRABLE"
+		}
+		fmt.Fprintf(&b, "  %s  %s%s%s%s\n", safe(c.Name), safe(c.Type), cols, ref, extra)
 	}
 	if len(d.Constraints) == 0 {
 		b.WriteString("  (none)\n")
@@ -158,7 +204,7 @@ func renderTableDetailHuman(w io.Writer, d *catalog.TableDetail) *pgerr.Error {
 	if len(d.BaseRelations) > 0 {
 		b.WriteString("base relations:\n")
 		for _, r := range d.BaseRelations {
-			fmt.Fprintf(&b, "  %s  %s\n", safe(r.Name), safe(r.Kind))
+			fmt.Fprintf(&b, "  %s  %s%s\n", safe(r.Name), safe(r.Kind), extensionMark(r.Extension))
 		}
 	}
 
@@ -167,7 +213,11 @@ func renderTableDetailHuman(w io.Writer, d *catalog.TableDetail) *pgerr.Error {
 		b.WriteString("  (none)\n")
 	}
 	for _, t := range d.Triggers {
-		fmt.Fprintf(&b, "  %s\n", safe(t))
+		fmt.Fprintf(&b, "  %s  %s  %s  %s  %s", safe(t.Name), safe(t.Timing), safe(strings.Join(t.Events, ", ")), safe(t.Level), safe(t.Enabled))
+		if t.Function != "" {
+			fmt.Fprintf(&b, "  %s", safe(t.Function))
+		}
+		b.WriteByte('\n')
 	}
 
 	if _, err := io.WriteString(w, b.String()); err != nil {
@@ -289,6 +339,114 @@ func num(f float64) string {
 
 func outputErr() *pgerr.Error {
 	return pgerr.Local("internal", "output_error", "could not write output")
+}
+
+func formatBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	v := float64(n)
+	idx := -1
+	for v >= unit && idx < len(units)-1 {
+		v /= unit
+		idx++
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64) + " " + units[idx]
+}
+
+func formatTime(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func formatOptInt(v *int64) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.FormatInt(*v, 10)
+}
+
+func renderStatsListHuman(w io.Writer, list *catalog.StatsList) *pgerr.Error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "stats reset: %s\n", formatTime(list.StatsReset))
+	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "SCHEMA\tTABLES\tLIVE_TUPLES\tDEAD_TUPLES\tSIZE")
+	for _, s := range list.Schemas {
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\n", safe(s.Schema), s.Tables, s.LiveTuples, s.DeadTuples, formatBytes(s.TotalBytes))
+	}
+	if err := tw.Flush(); err != nil {
+		return outputErr()
+	}
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return outputErr()
+	}
+	return nil
+}
+
+func writeTableStatsLines(b *strings.Builder, ts *catalog.TableStats, indent string) {
+	fmt.Fprintf(b, "%ssizes: relation=%s  indexes=%s  toast=%s  total=%s\n",
+		indent, formatBytes(ts.RelationBytes), formatBytes(ts.IndexesBytes), formatBytes(ts.ToastBytes), formatBytes(ts.TotalBytes))
+	fmt.Fprintf(b, "%sscans: seq=%d  seq_tup_read=%d  idx=%d  idx_tup_fetch=%d\n",
+		indent, ts.SeqScan, ts.SeqTuplesRead, ts.IndexScan, ts.IndexTuplesFetched)
+	fmt.Fprintf(b, "%stuples: live=%d  dead=%d  ins=%d  upd=%d  del=%d  hot_upd=%d  mod_since_analyze=%d\n",
+		indent, ts.LiveTuples, ts.DeadTuples, ts.TuplesInserted, ts.TuplesUpdated, ts.TuplesDeleted, ts.TuplesHotUpdated, ts.ModSinceAnalyze)
+	fmt.Fprintf(b, "%sio: heap_blks_read=%d  heap_blks_hit=%d\n", indent, ts.HeapBlocksRead, ts.HeapBlocksHit)
+	fmt.Fprintf(b, "%smaintenance: last_vacuum=%s  last_autovacuum=%s  last_analyze=%s  last_autoanalyze=%s\n",
+		indent, formatTime(ts.LastVacuum), formatTime(ts.LastAutovacuum), formatTime(ts.LastAnalyze), formatTime(ts.LastAutoanalyze))
+	fmt.Fprintf(b, "%scounts: vacuum=%d  autovacuum=%d  analyze=%d  autoanalyze=%d\n",
+		indent, ts.VacuumCount, ts.AutovacuumCount, ts.AnalyzeCount, ts.AutoanalyzeCount)
+	if ts.LastSeqScan != nil || ts.LastIndexScan != nil || ts.InsertsSinceVacuum != nil {
+		fmt.Fprintf(b, "%sextended: last_seq_scan=%s  last_idx_scan=%s  n_ins_since_vacuum=%s\n",
+			indent, formatTime(ts.LastSeqScan), formatTime(ts.LastIndexScan), formatOptInt(ts.InsertsSinceVacuum))
+	}
+}
+
+func renderStatsSchemaHuman(w io.Writer, d *catalog.SchemaStats) *pgerr.Error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "schema: %s\n", safe(d.Schema))
+	b.WriteString("tables:\n")
+	if len(d.Tables) == 0 {
+		b.WriteString("  (none)\n")
+	}
+	for i := range d.Tables {
+		ts := &d.Tables[i]
+		fmt.Fprintf(&b, "  %s%s\n", safe(ts.Name), extensionMark(ts.Extension))
+		writeTableStatsLines(&b, ts, "    ")
+	}
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return outputErr()
+	}
+	return nil
+}
+
+func renderStatsTableHuman(w io.Writer, d *catalog.TableStatsDetail) *pgerr.Error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s.%s%s\n", safe(d.Schema), safe(d.Name), extensionMark(d.Extension))
+	writeTableStatsLines(&b, &d.TableStats, "  ")
+	b.WriteString("indexes:\n")
+	if len(d.Indexes) == 0 {
+		b.WriteString("  (none)\n")
+	}
+	for _, idx := range d.Indexes {
+		state := "valid"
+		if !idx.Valid {
+			state = "invalid"
+		}
+		uniq := ""
+		if idx.Unique {
+			uniq = " unique"
+		}
+		fmt.Fprintf(&b, "  %s  [%s%s]  size=%s  idx_scan=%d  idx_tup_read=%d  idx_tup_fetch=%d  idx_blks_read=%d  idx_blks_hit=%d\n",
+			safe(idx.Name), state, uniq, formatBytes(idx.SizeBytes), idx.IndexScan, idx.IndexTuplesRead, idx.IndexTuplesFetched, idx.BlocksRead, idx.BlocksHit)
+	}
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return outputErr()
+	}
+	return nil
 }
 
 // safe neutralizes control characters (including ESC) in server-provided

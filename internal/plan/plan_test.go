@@ -27,7 +27,7 @@ const sample = `[
       "Actual Loops": 1,
       "Actual Startup Time": 0.01,
       "Actual Total Time": 0.02,
-      "Buffers": {"Shared Hit Blocks": 3, "Bad": "CANARY_BUFFER", "Shared Read Blocks": 1},
+      "Buffers": {"Shared Hit Blocks": 3, "Bad": "CANARY_BUFFER", "Unknown Blocks": 99, "Shared Read Blocks": 1},
       "Plans": [
         {
           "Node Type": "Seq Scan",
@@ -63,11 +63,13 @@ func TestFilter(t *testing.T) {
 	if res.Plan.RowsRemovedByFilter == nil || *res.Plan.RowsRemovedByFilter != 7 {
 		t.Errorf("RowsRemovedByFilter not preserved")
 	}
-	if len(res.Plan.Buffers) != 2 || res.Plan.Buffers["Shared Hit Blocks"] != 3 {
+	if len(res.Plan.Buffers) != 2 || res.Plan.Buffers["shared_hit"] != 3 || res.Plan.Buffers["shared_read"] != 1 {
 		t.Errorf("Buffers: %#v", res.Plan.Buffers)
 	}
-	if _, ok := res.Plan.Buffers["Bad"]; ok {
-		t.Errorf("non-numeric buffer entry kept")
+	for _, k := range []string{"Bad", "CANARY", "Unknown Blocks"} {
+		if _, ok := res.Plan.Buffers[k]; ok {
+			t.Errorf("disallowed buffer key %q kept: %#v", k, res.Plan.Buffers)
+		}
 	}
 	if len(res.Plan.Plans) != 1 {
 		t.Fatalf("children: %d", len(res.Plan.Plans))
@@ -95,9 +97,54 @@ func TestFilter(t *testing.T) {
 }
 
 func TestFilterInvalid(t *testing.T) {
-	for _, raw := range []string{"", "{}", "[]", `[{"NoPlan": 1}]`, `[{"Plan": "x"}]`} {
+	for _, raw := range []string{
+		"", "{}", "[]",
+		`[{"NoPlan": 1}]`,
+		`[{"Plan": "x"}]`,
+		`[{"Plan": {}}]`,
+		`[{"Plan": {"Node Type": ""}}]`,
+	} {
 		if _, err := Filter([]byte(raw)); err == nil {
 			t.Errorf("expected error for %q", raw)
 		}
+	}
+}
+
+func TestFilterDropsInvalidChildAndUnknownBuffers(t *testing.T) {
+	raw := `[{"Plan":{"Node Type":"Seq Scan","Buffers":{"Unknown Numeric":9,"Shared Hit Blocks":3},"Plans":[{"Node Type":""},{"Node Type":"Index Scan"}]}}]`
+	res, err := Filter([]byte(raw))
+	if err != nil {
+		t.Fatalf("Filter: %v", err)
+	}
+	if len(res.Plan.Plans) != 1 || res.Plan.Plans[0].NodeType != "Index Scan" {
+		t.Errorf("empty child should be dropped: %+v", res.Plan.Plans)
+	}
+	if len(res.Plan.Buffers) != 1 || res.Plan.Buffers["shared_hit"] != 3 {
+		t.Errorf("unknown numeric buffer should be dropped: %#v", res.Plan.Buffers)
+	}
+	if _, ok := res.Plan.Buffers["Unknown Numeric"]; ok {
+		t.Errorf("unknown buffer key kept: %#v", res.Plan.Buffers)
+	}
+}
+
+func TestFilterDirectBuffers(t *testing.T) {
+	const raw = `[{"Plan": {
+		"Node Type": "Seq Scan",
+		"Shared Hit Blocks": 5,
+		"Shared Read Blocks": 2,
+		"Local Read Blocks": "bad",
+		"Unknown Counter": 7,
+		"Special": "CANARY_BUFFER_DIRECT"
+	}}]`
+	res, err := Filter([]byte(raw))
+	if err != nil {
+		t.Fatalf("Filter: %v", err)
+	}
+	if len(res.Plan.Buffers) != 2 || res.Plan.Buffers["shared_hit"] != 5 || res.Plan.Buffers["shared_read"] != 2 {
+		t.Errorf("direct buffers = %#v", res.Plan.Buffers)
+	}
+	out, _ := json.Marshal(res)
+	if strings.Contains(string(out), "CANARY") || strings.Contains(string(out), "Unknown") {
+		t.Errorf("buffer leak: %s", out)
 	}
 }

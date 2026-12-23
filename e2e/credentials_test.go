@@ -84,8 +84,34 @@ func TestCredentialsAndPolicy(t *testing.T) {
 		for _, s := range env.Schemas {
 			byName[s.Name] = s
 		}
-		if app, ok := byName["app"]; !ok || app.Relations != 3 {
-			t.Errorf("service query schemas missing app with 3 relations: %+v", env.Schemas)
+		if app, ok := byName["app"]; !ok || app.Relations != 4 {
+			t.Errorf("service query schemas missing app with 4 relations: %+v", env.Schemas)
+		}
+	})
+
+	t.Run("service_file_group_or_world_writable", func(t *testing.T) {
+		res := runCLI(t, []string{"schema", "--service", "testsvc", "--format", "json"}, "",
+			withHomeSetup(func(t *testing.T, home string) {
+				path := filepath.Join(home, ".pg_service.conf")
+				content := fmt.Sprintf("[testsvc]\nhost=127.0.0.1\nport=%d\ndbname=%s\nuser=reader\nsslmode=disable\n", pgPort, dbName)
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatalf("writing .pg_service.conf: %v", err)
+				}
+				if err := os.Chmod(path, 0o666); err != nil {
+					t.Fatalf("chmod .pg_service.conf: %v", err)
+				}
+			}),
+		)
+		errObj, _ := requireJSONError(t, res, 1)
+		if errObj.Code != "config" {
+			t.Errorf("error code = %q, want config", errObj.Code)
+		}
+		if errObj.Name != "service_file_permissions" {
+			t.Errorf("error name = %q, want service_file_permissions", errObj.Name)
+		}
+		if strings.Contains(res.stdout, superPassword) || strings.Contains(res.stderr, superPassword) ||
+			strings.Contains(res.stdout, readerPass) || strings.Contains(res.stderr, readerPass) {
+			t.Errorf("credential value leaked into command output")
 		}
 	})
 

@@ -4,9 +4,9 @@ import (
 	"os"
 	"strings"
 
-	"pgread/internal/pgerr"
-	"pgread/internal/pgpass"
-	"pgread/internal/servicefile"
+	"github.com/Aleserche/pgread/internal/pgerr"
+	"github.com/Aleserche/pgread/internal/pgpass"
+	"github.com/Aleserche/pgread/internal/servicefile"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -66,11 +66,11 @@ func homeDir() (string, *pgerr.Error) {
 // resolveConn builds the complete, validated connection configuration.
 // Precedence: explicit flags > service file > environment > built-in defaults.
 func resolveConn(cf *connFlags) (*pgx.ConnConfig, *pgerr.Error) {
-	if cf.set["timeout"] && (cf.timeout <= 0 || cf.timeout > 24*hour) {
-		return nil, pgerr.Usage("invalid_timeout", "--timeout must be greater than zero and at most 24h")
+	if cf.set["timeout"] && (cf.timeout < millisecond || cf.timeout > 24*hour) {
+		return nil, pgerr.Usage("invalid_timeout", "--timeout must be at least 1ms and at most 24h")
 	}
-	if cf.set["lock-timeout"] && (cf.lockTimeout <= 0 || cf.lockTimeout > 24*hour) {
-		return nil, pgerr.Usage("invalid_lock_timeout", "--lock-timeout must be greater than zero and at most 24h")
+	if cf.set["lock-timeout"] && (cf.lockTimeout < millisecond || cf.lockTimeout > 24*hour) {
+		return nil, pgerr.Usage("invalid_lock_timeout", "--lock-timeout must be at least 1ms and at most 24h")
 	}
 	if cf.set["port"] && (cf.port < 1 || cf.port > 65535) {
 		return nil, pgerr.Usage("invalid_port", "--port must be between 1 and 65535")
@@ -95,10 +95,12 @@ func resolveConn(cf *connFlags) (*pgx.ConnConfig, *pgerr.Error) {
 			}
 			path = strings.TrimRight(home, "/") + "/.pg_service.conf"
 		}
-		loaded, err := servicefile.Load(path, serviceName)
+		loaded, err := servicefile.Load(path, serviceName, os.Geteuid())
 		switch {
 		case err == servicefile.ErrSecretKey:
 			return nil, pgerr.Config("service_secret_forbidden", "service files must not contain password or passfile; use ~/.pgpass")
+		case err == servicefile.ErrPerms:
+			return nil, pgerr.Config("service_file_permissions", "service file must be a regular file owned by you or root and not writable by group or others")
 		case err == servicefile.ErrNotFound:
 			return nil, pgerr.Config("service_not_found", "requested service was not found in the service file")
 		case err == servicefile.ErrTooLarge:

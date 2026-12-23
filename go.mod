@@ -1,4 +1,4 @@
-module pgread
+module github.com/Aleserche/pgread
 
 go 1.27.5
 

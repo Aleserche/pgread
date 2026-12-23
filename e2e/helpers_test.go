@@ -225,15 +225,27 @@ type schemaListEnvelope struct {
 }
 
 type relation struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Extension bool   `json:"extension,omitempty"`
 }
 
 type function struct {
-	Name    string `json:"name"`
-	Args    string `json:"args"`
-	Returns string `json:"returns"`
-	Kind    string `json:"kind"`
+	Name      string `json:"name"`
+	Args      string `json:"args"`
+	Returns   string `json:"returns"`
+	Kind      string `json:"kind"`
+	Extension bool   `json:"extension,omitempty"`
+}
+
+type sequence struct {
+	Name      string `json:"name"`
+	Extension bool   `json:"extension,omitempty"`
+}
+
+type enumType struct {
+	Name      string `json:"name"`
+	Extension bool   `json:"extension,omitempty"`
 }
 
 type schemaDetailEnvelope struct {
@@ -241,15 +253,17 @@ type schemaDetailEnvelope struct {
 	Kind      string     `json:"kind"`
 	Schema    string     `json:"schema"`
 	Relations []relation `json:"relations"`
-	Sequences []string   `json:"sequences"`
-	EnumTypes []string   `json:"enum_types"`
+	Sequences []sequence `json:"sequences"`
+	EnumTypes []enumType `json:"enum_types"`
 	Functions []function `json:"functions"`
 }
 
 type column struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	NotNull bool   `json:"not_null"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	NotNull   bool   `json:"not_null"`
+	Identity  string `json:"identity"`
+	Generated string `json:"generated"`
 }
 
 type index struct {
@@ -267,31 +281,46 @@ type constraint struct {
 	Columns          []string `json:"columns"`
 	References       string   `json:"references"`
 	ReferenceColumns []string `json:"reference_columns"`
+	Validated        bool     `json:"validated"`
+	Deferrable       bool     `json:"deferrable"`
+}
+
+type trigger struct {
+	Name     string   `json:"name"`
+	Timing   string   `json:"timing"`
+	Events   []string `json:"events"`
+	Level    string   `json:"level"`
+	Enabled  string   `json:"enabled"`
+	Function string   `json:"function"`
 }
 
 type tableDetailEnvelope struct {
-	Version       int          `json:"version"`
-	Kind          string       `json:"kind"`
-	Schema        string       `json:"schema"`
-	Name          string       `json:"name"`
-	RelationKind  string       `json:"relation_kind"`
-	Columns       []column     `json:"columns"`
-	Indexes       []index      `json:"indexes"`
-	Constraints   []constraint `json:"constraints"`
-	BaseRelations []relation   `json:"base_relations"`
-	Triggers      []string     `json:"triggers"`
+	Version          int          `json:"version"`
+	Kind             string       `json:"kind"`
+	Schema           string       `json:"schema"`
+	Name             string       `json:"name"`
+	RelationKind     string       `json:"relation_kind"`
+	Columns          []column     `json:"columns"`
+	Indexes          []index      `json:"indexes"`
+	Constraints      []constraint `json:"constraints"`
+	BaseRelations    []relation   `json:"base_relations"`
+	Triggers         []trigger    `json:"triggers"`
+	Extension        bool         `json:"extension"`
+	RowSecurity      bool         `json:"row_security"`
+	ForceRowSecurity bool         `json:"force_row_security"`
 }
 
 type planNode struct {
-	NodeType     string     `json:"node_type"`
-	RelationName string     `json:"relation_name"`
-	Schema       string     `json:"schema"`
-	IndexName    string     `json:"index_name"`
-	ActualRows   *float64   `json:"actual_rows"`
-	ActualLoops  *float64   `json:"actual_loops"`
-	PlanRows     *float64   `json:"plan_rows"`
-	TotalCost    *float64   `json:"total_cost"`
-	Plans        []planNode `json:"plans"`
+	NodeType     string             `json:"node_type"`
+	RelationName string             `json:"relation_name"`
+	Schema       string             `json:"schema"`
+	IndexName    string             `json:"index_name"`
+	ActualRows   *float64           `json:"actual_rows"`
+	ActualLoops  *float64           `json:"actual_loops"`
+	PlanRows     *float64           `json:"plan_rows"`
+	TotalCost    *float64           `json:"total_cost"`
+	Buffers      map[string]float64 `json:"buffers,omitempty"`
+	Plans        []planNode         `json:"plans"`
 }
 
 type explainEnvelope struct {
@@ -301,6 +330,81 @@ type explainEnvelope struct {
 	Plan          planNode `json:"plan"`
 	PlanningTime  *float64 `json:"planning_time_ms"`
 	ExecutionTime *float64 `json:"execution_time_ms"`
+}
+
+type schemaStatsSummary struct {
+	Schema     string `json:"schema"`
+	Tables     int    `json:"tables"`
+	LiveTuples int64  `json:"live_tuples"`
+	DeadTuples int64  `json:"dead_tuples"`
+	TotalBytes int64  `json:"total_bytes"`
+}
+
+type statsListEnvelope struct {
+	Version    int                  `json:"version"`
+	Kind       string               `json:"kind"`
+	StatsReset *string              `json:"stats_reset"`
+	Schemas    []schemaStatsSummary `json:"schemas"`
+}
+
+type tableStats struct {
+	Schema           string  `json:"schema"`
+	Name             string  `json:"name"`
+	Extension        bool    `json:"extension"`
+	SeqScan          int64   `json:"seq_scan"`
+	SeqTupRead       int64   `json:"seq_tup_read"`
+	IDXScan          int64   `json:"idx_scan"`
+	IDXTupFetch      int64   `json:"idx_tup_fetch"`
+	NTupIns          int64   `json:"n_tup_ins"`
+	NTupUpd          int64   `json:"n_tup_upd"`
+	NTupDel          int64   `json:"n_tup_del"`
+	NTupHotUpd       int64   `json:"n_tup_hot_upd"`
+	NLiveTup         int64   `json:"n_live_tup"`
+	NDeadTup         int64   `json:"n_dead_tup"`
+	NModSinceAnalyze int64   `json:"n_mod_since_analyze"`
+	LastVacuum       *string `json:"last_vacuum"`
+	LastAutovacuum   *string `json:"last_autovacuum"`
+	LastAnalyze      *string `json:"last_analyze"`
+	LastAutoanalyze  *string `json:"last_autoanalyze"`
+	VacuumCount      int64   `json:"vacuum_count"`
+	AutovacuumCount  int64   `json:"autovacuum_count"`
+	AnalyzeCount     int64   `json:"analyze_count"`
+	AutoanalyzeCount int64   `json:"autoanalyze_count"`
+	HeapBlksRead     int64   `json:"heap_blks_read"`
+	HeapBlksHit      int64   `json:"heap_blks_hit"`
+	RelationBytes    int64   `json:"relation_bytes"`
+	IndexesBytes     int64   `json:"indexes_bytes"`
+	ToastBytes       int64   `json:"toast_bytes"`
+	TotalBytes       int64   `json:"total_bytes"`
+	LastSeqScan      *string `json:"last_seq_scan"`
+	LastIdxScan      *string `json:"last_idx_scan"`
+	NInsSinceVacuum  *int64  `json:"n_ins_since_vacuum"`
+}
+
+type statsDetailEnvelope struct {
+	Version int          `json:"version"`
+	Kind    string       `json:"kind"`
+	Schema  string       `json:"schema"`
+	Tables  []tableStats `json:"tables"`
+}
+
+type indexStats struct {
+	Name        string `json:"name"`
+	Unique      bool   `json:"unique"`
+	Valid       bool   `json:"valid"`
+	IDXScan     int64  `json:"idx_scan"`
+	IDXTupRead  int64  `json:"idx_tup_read"`
+	IDXTupFetch int64  `json:"idx_tup_fetch"`
+	IDXBlksRead int64  `json:"idx_blks_read"`
+	IDXBlksHit  int64  `json:"idx_blks_hit"`
+	SizeBytes   int64  `json:"size_bytes"`
+}
+
+type statsTableEnvelope struct {
+	Version int    `json:"version"`
+	Kind    string `json:"kind"`
+	tableStats
+	Indexes []indexStats `json:"indexes"`
 }
 
 var allowedExplainTopKeys = map[string]bool{
@@ -344,6 +448,13 @@ func validateExplainJSONShape(t *testing.T, stdout string) {
 	validatePlanNodeKeys(t, plan)
 }
 
+var allowedBufferKeys = map[string]bool{
+	"shared_hit": true, "shared_read": true, "shared_dirtied": true,
+	"shared_written": true, "local_hit": true, "local_read": true,
+	"local_dirtied": true, "local_written": true,
+	"temp_read": true, "temp_written": true,
+}
+
 func validatePlanNodeKeys(t *testing.T, node map[string]json.RawMessage) {
 	t.Helper()
 	for k, v := range node {
@@ -358,6 +469,18 @@ func validatePlanNodeKeys(t *testing.T, node map[string]json.RawMessage) {
 			}
 			for _, child := range children {
 				validatePlanNodeKeys(t, child)
+			}
+		}
+		if k == "buffers" {
+			var bufs map[string]float64
+			if err := json.Unmarshal(v, &bufs); err != nil {
+				t.Errorf("plan buffers field is not a JSON object of numbers: %v", err)
+				continue
+			}
+			for bk := range bufs {
+				if !allowedBufferKeys[bk] {
+					t.Errorf("plan buffers contains disallowed key %q", bk)
+				}
 			}
 		}
 	}
@@ -406,6 +529,51 @@ func findConstraint(cons []constraint, name string) (constraint, bool) {
 		}
 	}
 	return constraint{}, false
+}
+
+func findTrigger(triggers []trigger, name string) (trigger, bool) {
+	for _, tr := range triggers {
+		if tr.Name == name {
+			return tr, true
+		}
+	}
+	return trigger{}, false
+}
+
+func findSequence(seqs []sequence, name string) (sequence, bool) {
+	for _, s := range seqs {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return sequence{}, false
+}
+
+func findEnum(enums []enumType, name string) (enumType, bool) {
+	for _, e := range enums {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return enumType{}, false
+}
+
+func findTableStats(tables []tableStats, name string) (tableStats, bool) {
+	for _, ts := range tables {
+		if ts.Name == name {
+			return ts, true
+		}
+	}
+	return tableStats{}, false
+}
+
+func findIndexStats(indexes []indexStats, name string) (indexStats, bool) {
+	for _, idx := range indexes {
+		if idx.Name == name {
+			return idx, true
+		}
+	}
+	return indexStats{}, false
 }
 
 func superQueryInt(t *testing.T, query string) int {

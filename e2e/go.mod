@@ -1,4 +1,4 @@
-module pgread/e2e
+module github.com/Aleserche/pgread/e2e
 
 go 1.27.5
 

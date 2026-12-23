@@ -102,6 +102,24 @@ func TestExplainAnalyzeAsReader(t *testing.T) {
 	if !strings.Contains(res.stdout, `"actual_loops"`) {
 		t.Errorf("JSON output missing actual_loops key")
 	}
+	if !strings.Contains(res.stdout, `"buffers"`) {
+		t.Errorf("JSON output missing buffers key")
+	}
+	if !planHasBuffers(env.Plan) {
+		t.Errorf("plan tree has no non-empty buffers map: %s", redactForLog(res.stdout))
+	}
+}
+
+func planHasBuffers(n planNode) bool {
+	if len(n.Buffers) > 0 {
+		return true
+	}
+	for _, child := range n.Plans {
+		if planHasBuffers(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestExplainAnalyzeForbiddenForSuperuser(t *testing.T) {
