@@ -1,8 +1,13 @@
 # pgread
 
+[![CI](https://github.com/Aleserche/pgread/actions/workflows/ci.yml/badge.svg)](https://github.com/Aleserche/pgread/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/Aleserche/pgread)](https://github.com/Aleserche/pgread/releases/latest)
+
 A one-shot read-only CLI for PostgreSQL triage: `schema`, `explain`, and `stats`.
 Output is designed to be safe-to-share by default — it can be shown to a
 human, attached to a ticket, or passed to an agent.
+
+![pgread demo](docs/demo.gif)
 
 ## Guarantees
 
